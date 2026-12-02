@@ -207,6 +207,33 @@ def extract_profile_updates(message: str) -> dict[str, str]:
     return updates
 
 
+def extract_profile_updates_with_confidence(message: str) -> dict[str, tuple[str, float]]:
+    """Return extracted stable facts with a simple confidence estimate.
+
+    Explicit statements receive higher confidence; hedged or future-oriented
+    phrasing remains extractable for evaluation but should not overwrite a
+    trusted profile fact under the default threshold.
+    """
+    updates = extract_profile_updates(message)
+    if not updates:
+        return {}
+
+    folded = normalize_text(message).casefold()
+    uncertain_markers = (
+        "có lẽ",
+        "có thể",
+        "hình như",
+        "chắc là",
+        "đang cân nhắc",
+        "dự định",
+        "có khả năng",
+        "tôi nghĩ",
+        "mình nghĩ",
+    )
+    confidence = 0.45 if any(marker in folded for marker in uncertain_markers) else 0.95
+    return {key: (value, confidence) for key, value in updates.items()}
+
+
 def summarize_messages(messages: list[dict[str, str]], max_items: int = 6) -> str:
     """Tạo summary ngắn và ưu tiên giữ stable fact qua nhiều lần compact."""
     max_items = max(1, int(max_items))

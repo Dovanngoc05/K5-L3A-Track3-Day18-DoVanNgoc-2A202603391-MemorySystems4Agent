@@ -7,6 +7,7 @@ from typing import Any
 
 from config import LabConfig, load_config
 from memory_store import estimate_tokens, extract_profile_updates
+from model_provider import build_chat_model, message_text
 from vi_text import normalize_text, split_sentences
 
 
@@ -33,10 +34,14 @@ class BaselineAgent:
         # if not force_offline and self.config.live_mode:
         #     self.langchain_agent = self._maybe_build_langchain_agent()
         self.langchain_agent = None
+        if not force_offline and self.config.live_mode:
+            self.langchain_agent = self._maybe_build_langchain_agent()
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """Return a deterministic offline response and per-turn prompt estimate."""
+        """Return a response from the configured mode with per-turn accounting."""
         del user_id  # Baseline keys its short-term memory by thread, not user.
+        if self.langchain_agent is not None:
+            return self._reply_live(thread_id, message)
         return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
@@ -76,6 +81,39 @@ class BaselineAgent:
             "mode": "offline",
         }
 
+    def _reply_live(self, thread_id: str, message: str) -> dict[str, Any]:
+        """Use a configured model with this thread's messages and no user profile."""
+        session = self.sessions.setdefault(thread_id, SessionState())
+        normalized_message = normalize_text(message)
+        session.messages.append({"role": "user", "content": normalized_message})
+        model_messages = [
+            (item["role"], item["content"])
+            for item in session.messages
+        ]
+        prompt_tokens = sum(estimate_tokens(content) for _, content in model_messages)
+        result = self.langchain_agent.invoke(model_messages)
+        response = normalize_text(message_text(result))
+        if not response:
+            raise ValueError("Live chat model returned an empty response")
+
+        session.messages.append({"role": "assistant", "content": response})
+        session.token_usage += estimate_tokens(normalized_message) + estimate_tokens(response)
+        session.prompt_tokens_processed += prompt_tokens
+
+        output: dict[str, Any] = {
+            "response": response,
+            "prompt_tokens": prompt_tokens,
+            "mode": "live",
+        }
+        usage = getattr(result, "usage_metadata", None)
+        if isinstance(usage, dict):
+            output["provider_usage"] = {
+                key: int(usage[key])
+                for key in ("input_tokens", "output_tokens", "total_tokens")
+                if key in usage
+            }
+        return output
+
     def _offline_response(self, session: SessionState, message: str) -> str:
         """Answer simple profile-style questions using only this thread's turns."""
         facts: dict[str, str] = {}
@@ -114,5 +152,5 @@ class BaselineAgent:
         return "Mình đã ghi nhận nội dung bạn vừa chia sẻ."
 
     def _maybe_build_langchain_agent(self):
-        """Live mode is an optional extension and is not enabled by CP2."""
-        return None
+        """Construct the configured live model; provider imports are lazy."""
+        return build_chat_model(self.config.model)

@@ -1,5 +1,5 @@
 # Bằng chứng chạy bài — Day18 Track3
 
-Thư mục này chưa có kết quả học viên. Khi hoàn thành, lưu `pytest-core.txt`, `pytest-student.txt`, `benchmark.txt` từ chương trình theo [hướng dẫn nộp bài](../../docs/SUBMISSION.md). README này và checklist HTML không chứng minh đã hoàn thành bài.
+Thư mục chứa log kiểm thử và benchmark đã chạy cho working tree hiện tại. Chạy lại sau mỗi thay đổi mã và cập nhật commit tương ứng trong báo cáo. `pytest-core.txt`, `pytest-student.txt`, và `benchmark.txt` được tạo từ các lệnh trong [hướng dẫn nộp bài](../../docs/SUBMISSION.md).
 
-Không sửa tay log, commit API key, hồ sơ người dùng thật hoặc môi trường ảo. Kết quả của phần live nếu có phải tách riêng, loại secret và ghi rõ môi trường/commit.
+Không sửa tay log, commit API key, hồ sơ người dùng thật hoặc môi trường ảo. Test live hiện dùng fake model; chưa có kết quả gọi provider thật. Nếu chạy bonus live, lưu bằng chứng riêng sau khi loại secret và ghi rõ môi trường/commit.
