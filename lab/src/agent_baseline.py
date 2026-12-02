@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import re
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from config import LabConfig, load_config
-from memory_store import estimate_tokens
-from model_provider import build_chat_model
+from memory_store import estimate_tokens, extract_profile_updates
+from vi_text import normalize_text, split_sentences
 
 
 @dataclass
@@ -16,12 +18,10 @@ class SessionState:
 
 
 class BaselineAgent:
-    """TODO CP2: implement Agent A.
+    """Agent A: short-term conversation memory isolated by thread.
 
-    Requirements:
-    - Within-session memory only
-    - No persistent `User.md`
-    - Should forget long-term facts across new threads
+    This baseline deliberately keeps state only in this Python instance. It
+    never reads or writes a persistent user profile.
     """
 
     def __init__(self, config: LabConfig | None = None, force_offline: bool = False) -> None:
@@ -35,26 +35,17 @@ class BaselineAgent:
         self.langchain_agent = None
 
     def reply(self, user_id: str, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: return the agent response and token accounting.
-
-        Pseudocode:
-        - If a live agent exists, call the live path.
-        - Otherwise use a deterministic offline path.
-
-        Return contract (dùng chung cho benchmark và chấm tự động):
-        - trả về `dict` có ít nhất key `"response"` (str): câu trả lời của agent
-        - có thể thêm key khác, ví dụ `"prompt_tokens"`, `"mode"`
-        """
-
-        raise NotImplementedError
+        """Return a deterministic offline response and per-turn prompt estimate."""
+        del user_id  # Baseline keys its short-term memory by thread, not user.
+        return self._reply_offline(thread_id, message)
 
     def token_usage(self, thread_id: str) -> int:
-        # TODO CP2: return cumulative agent token count for one thread.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.token_usage if session is not None else 0
 
     def prompt_token_usage(self, thread_id: str) -> int:
-        # TODO CP2: estimate how much prompt context this baseline kept processing.
-        raise NotImplementedError
+        session = self.sessions.get(thread_id)
+        return session.prompt_tokens_processed if session is not None else 0
 
     def compaction_count(self, thread_id: str) -> int:
         # Baseline has no compact memory.
@@ -65,23 +56,63 @@ class BaselineAgent:
         return 0
 
     def _reply_offline(self, thread_id: str, message: str) -> dict[str, Any]:
-        """TODO CP2: implement a simple offline behavior.
+        """Store the turn, answer from this thread only, and update counters."""
+        session = self.sessions.setdefault(thread_id, SessionState())
+        normalized_message = normalize_text(message)
+        session.messages.append({"role": "user", "content": normalized_message})
 
-        Suggested behavior:
-        - Store the new user message in the session
-        - Generate a short deterministic reply
-        - Update token counts
-        - Never remember facts across different thread ids
-        """
+        # No system prompt is used in this offline baseline. The current user
+        # message is already in messages, so it is counted exactly once.
+        prompt_tokens = sum(estimate_tokens(item["content"]) for item in session.messages)
+        session.prompt_tokens_processed += prompt_tokens
 
-        raise NotImplementedError
+        response = self._offline_response(session, normalized_message)
+        session.messages.append({"role": "assistant", "content": response})
+        session.token_usage += estimate_tokens(normalized_message) + estimate_tokens(response)
+
+        return {
+            "response": response,
+            "prompt_tokens": prompt_tokens,
+            "mode": "offline",
+        }
+
+    def _offline_response(self, session: SessionState, message: str) -> str:
+        """Answer simple profile-style questions using only this thread's turns."""
+        facts: dict[str, str] = {}
+        for item in session.messages:
+            if item["role"] != "user":
+                continue
+            for sentence in split_sentences(item["content"]):
+                facts.update(extract_profile_updates(sentence))
+
+        query = unicodedata.normalize("NFC", message).casefold()
+        requested: list[tuple[str, str, tuple[str, ...]]] = [
+            ("name", "Tên", ("tên",)),
+            ("location", "Nơi ở hiện tại", ("ở đâu", "nơi ở", "đang sống", "đang ở")),
+            ("profession", "Nghề nghiệp hiện tại", ("nghề", "công việc", "làm gì")),
+            ("response_style", "Style trả lời", ("style", "kiểu trả lời", "trả lời như thế nào")),
+            ("favorite_drink", "Đồ uống yêu thích", ("đồ uống", "uống gì")),
+            ("favorite_food", "Món ăn yêu thích", ("món ăn", "ăn gì")),
+            ("pet", "Thú cưng", ("nuôi con gì", "thú cưng", "con gì")),
+            ("interests", "Mối quan tâm", ("quan tâm", "thích gì", "sở thích")),
+        ]
+        matched = [
+            (label, facts[key])
+            for key, label, triggers in requested
+            if key in facts and any(trigger in query for trigger in triggers)
+        ]
+        if matched:
+            return "Trong cuộc trò chuyện này, " + "; ".join(
+                f"{label.lower()}: {value}" for label, value in matched
+            ) + "."
+
+        if any(trigger in query for _, _, triggers in requested for trigger in triggers):
+            return "Mình chưa thấy thông tin đó trong cuộc trò chuyện này."
+
+        if re.search(r"\b(xin chào|chào bạn|hello|hi)\b", query):
+            return "Chào bạn! Mình sẽ ghi nhớ nội dung trong thread này."
+        return "Mình đã ghi nhận nội dung bạn vừa chia sẻ."
 
     def _maybe_build_langchain_agent(self):
-        """TUỲ CHỌN (bonus live mode) — bỏ qua được nếu chỉ làm offline.
-
-        Optionally wire `create_agent` + `InMemorySaver` here.
-
-        Use `build_chat_model(self.config.model)` so the baseline can run with any supported provider.
-        """
-
-        raise NotImplementedError
+        """Live mode is an optional extension and is not enabled by CP2."""
+        return None
